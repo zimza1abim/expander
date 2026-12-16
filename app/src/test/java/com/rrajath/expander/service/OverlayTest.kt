@@ -98,6 +98,21 @@ class OverlayTest {
         overlay.dismiss()
     }
 
+    @Test fun panelNeverCoversASmallField() {
+        val host = Robolectric.buildService(Host::class.java).create().get()
+        val overlay = SnippetSuggestionOverlay(host) {}
+        val rows = (1..6).map { Snippet(trigger = "@계좌$it", expansion = "1000-$it") }
+        val metrics = host.resources.displayMetrics
+        val keyboardTop = (metrics.heightPixels * 0.62f).toInt()
+        val field = Rect(30, keyboardTop - (60 * metrics.density).toInt(), 380, keyboardTop - (20 * metrics.density).toInt())
+        // Plenty of room above the field: the card panel is allowed.
+        overlay.show(rows, field, SuggestionMenuLayout.CARD_GRID, SuggestionColorMode.AUTO, keyboardTop, token = "@계좌")
+        val params = overlay.javaClass.getDeclaredField("lastParams").apply { isAccessible = true }.get(overlay)
+            as android.view.WindowManager.LayoutParams
+        assertTrue("panel must sit above the field", params.y + params.height <= field.top)
+        overlay.dismiss()
+    }
+
     @Test fun upgradeDatabasePreservesDisabledTriggers() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val name = "migration-test"

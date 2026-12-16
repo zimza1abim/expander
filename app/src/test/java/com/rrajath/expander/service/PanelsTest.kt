@@ -102,4 +102,37 @@ class PanelsTest {
         val list = view.getChildAt(1) as RecyclerView
         assertTrue(list.getChildAt(0).width > list.width * .9)
     }
+
+    @Test fun tapSelectedNumberAgainInserts() {
+        val accounts = (1..12).map { Snippet(trigger = "@계좌$it", expansion = "1000-$it", alias = "은행$it") }
+        var picked: Snippet? = null
+        val view = SuggestionPanels(context, accounts, "@계좌", false, -1, 1122) { picked = it }.strip() as ViewGroup
+        render(view)
+        val keys = view.getChildAt(1) as RecyclerView
+        // Numbered groups label keys with the trigger's own number.
+        assertEquals("3", (keys.findViewHolderForAdapterPosition(2)!!.itemView as android.widget.TextView).text.toString())
+        keys.findViewHolderForAdapterPosition(2)!!.itemView.performClick()
+        render(view)
+        assertNull(picked)
+        keys.findViewHolderForAdapterPosition(2)!!.itemView.performClick()
+        assertEquals(accounts[2], picked)
+    }
+
+    @Test fun cappedCountReadsPlus() {
+        val view = SuggestionPanels(context, rows, "계좌", false, -1, 1122, capped = true) {}.grid() as ViewGroup
+        val header = view.getChildAt(0) as ViewGroup
+        val texts = (0 until header.childCount).mapNotNull { (header.getChildAt(it) as? android.widget.TextView)?.text?.toString() }
+        assertTrue(texts.toString(), "6+개" in texts)
+    }
+
+    @Test fun columnChoiceSurvivesRebuild() {
+        SuggestionPanels.singleColumn = false
+        val first = SuggestionPanels(context, rows, "계좌", false, -1, 1122) {}.grid() as ViewGroup
+        val header = first.getChildAt(0) as ViewGroup
+        header.getChildAt(header.childCount - 1).performClick()
+        val again = SuggestionPanels(context, rows, "계좌", false, -1, 1122) {}.grid() as ViewGroup
+        val manager = (again.getChildAt(1) as RecyclerView).layoutManager as androidx.recyclerview.widget.GridLayoutManager
+        assertEquals(1, manager.spanCount)
+        SuggestionPanels.singleColumn = false
+    }
 }

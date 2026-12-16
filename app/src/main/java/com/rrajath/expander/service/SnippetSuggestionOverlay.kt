@@ -32,7 +32,8 @@ internal class SnippetSuggestionOverlay(
     private var expanded = false
     private var toggle: (() -> Unit)? = null
     private data class ContentKey(val snippets: List<Snippet>, val layout: SuggestionMenuLayout,
-        val dark: Boolean, val ink: Int, val width: Int, val fontScale: Float, val density: Float, val showHeader: Boolean, val token: String, val panel: Boolean)
+        val dark: Boolean, val ink: Int, val width: Int, val fontScale: Float, val density: Float, val showHeader: Boolean,
+        val token: String, val panel: Boolean, val capped: Boolean)
     private var contentKey: ContentKey? = null
     private var lastAnchor: Rect? = null
     private var lastSafeBounds: Rect? = null
@@ -50,7 +51,8 @@ internal class SnippetSuggestionOverlay(
         keyboardTop: Int? = null,
         resultColor: SuggestionResultColor = SuggestionResultColor.DEFAULT,
         customResultColor: Int = 0xFF185ABD.toInt(),
-        token: String
+        token: String,
+        capped: Boolean = false
     ) {
         if (snippets.isEmpty() || !SnippetSuggestionMatcher.meetsMinimum(token,
                 TextExpansionService.getPartialSuggestionsMinLength(service))) {
@@ -60,7 +62,7 @@ internal class SnippetSuggestionOverlay(
         if (contentKey?.token != token || contentKey?.layout != layout) expanded = layout == SuggestionMenuLayout.FULL
         toggle = {
             expanded = !expanded
-            show(snippets, anchor, layout, colorMode, keyboardTop, resultColor, customResultColor, token)
+            show(snippets, anchor, layout, colorMode, keyboardTop, resultColor, customResultColor, token, capped)
         }
 
         val density = service.resources.displayMetrics.density
@@ -81,7 +83,10 @@ internal class SnippetSuggestionOverlay(
         // Full-screen editors can report the entire app as their field bounds.
         val screenRoom = safeBottom - safeTop
         val panelRoom = if (room >= dp(150)) room else minOf(screenRoom, maxOf(dp(150), screenRoom / 2))
-        val panel = modern && panelRoom >= dp(150)
+        // A panel without room beside the field would be drawn over it, hiding what the user
+        // types. Allow that only for full-screen editors; normal fields fall back to the slim dock.
+        val fullScreenEditor = anchor.height() > screenRoom / 2
+        val panel = modern && (room >= dp(150) || (fullScreenEditor && panelRoom >= dp(150)))
         val widthLimit = if (panel) minOf(dp(374), safeRight - safeLeft) else if (expanded) listWidth else railWidth
         val dark = colorMode == SuggestionColorMode.DARK ||
             (colorMode == SuggestionColorMode.AUTO && service.resources.configuration.uiMode and
@@ -95,7 +100,7 @@ internal class SnippetSuggestionOverlay(
         val above = (anchor.top - dp(6) - safeTop).coerceAtLeast(0)
         val showHeader = expanded && maxOf(above, below) >= dp(120)
         val key = ContentKey(snippets, layout, dark, ink, widthLimit,
-            service.resources.configuration.fontScale, density, showHeader, token, panel)
+            service.resources.configuration.fontScale, density, showHeader, token, panel, capped)
         val safeBounds = Rect(safeLeft, safeTop, safeRight, safeBottom)
         // Watchdog calls must not measure, rebuild, or redraw an unchanged popup.
         if (view != null && key == contentKey && lastAnchor == anchor && lastSafeBounds == safeBounds) return
@@ -118,7 +123,7 @@ internal class SnippetSuggestionOverlay(
         val heightLimit = minOf(if (panel) minOf(dp(299), panelRoom) else dp(420), safeBottom - safeTop)
         if (key != contentKey || view == null) {
             if (panel) {
-                val panels = SuggestionPanels(service, snippets, token, dark, ink, widthLimit, ::close, onSelected)
+                val panels = SuggestionPanels(service, snippets, token, dark, ink, widthLimit, capped, ::close, onSelected)
                 val content = if (layout == SuggestionMenuLayout.CARD_GRID) panels.grid() else panels.strip()
                 container.addView(content, LinearLayout.LayoutParams(-1, -2))
             } else {
@@ -128,7 +133,8 @@ internal class SnippetSuggestionOverlay(
                 if (showHeader) {
                     val korean = service.resources.configuration.locales[0].language == "ko"
                     val title = group ?: token
-                    val count = if (korean) "${snippets.size}개" else snippets.size.toString()
+                    val shown = if (capped) "${snippets.size}+" else snippets.size.toString()
+                    val count = if (korean) "${shown}개" else shown
                     val header = LinearLayout(service).apply {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -139,7 +145,7 @@ internal class SnippetSuggestionOverlay(
                         addView(label("✿  ", accent, 14f, Typeface.DEFAULT_BOLD))
                         addView(label(title, palette.text, 15f, Typeface.DEFAULT_BOLD),
                             LinearLayout.LayoutParams(0, -2, 1f))
-                        addView(label("$count  ⌄", secondary, 13f, Typeface.DEFAULT_BOLD))
+                        addView(label(if (korean) "$count · 접기" else "$count · Less", secondary, 13f, Typeface.DEFAULT_BOLD))
                         addView(label("✕", secondary, 17f, Typeface.DEFAULT).apply {
                             gravity = Gravity.CENTER
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -192,15 +198,10 @@ internal class SnippetSuggestionOverlay(
                     }
                     if (maxOf(above, below) >= dp(120)) {
                         val button = TextView(service).apply {
-                            text = "1/${snippets.size}  ⌃"
-                            val indicator = this
-                            results.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-                                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                                    val manager = recyclerView.layoutManager as LinearLayoutManager
-                                    val index = manager.findFirstCompletelyVisibleItemPosition()
-                                    if (index >= 0) indicator.text = "${index + 1}/${snippets.size}  ⌃"
-                                }
-                            })
+                            // Plain words instead of "1/10 ⌃": each row already shows its number.
+                            val shown = if (capped) "${snippets.size}+" else snippets.size.toString()
+                            text = if (service.resources.configuration.locales[0].language == "ko")
+                                "전체 $shown" else "All $shown"
                             textSize = 14f
                             typeface = Typeface.DEFAULT_BOLD
                             gravity = Gravity.CENTER

@@ -23,6 +23,8 @@ internal class SuggestionPanels(
     private val dark: Boolean,
     ink: Int,
     private val width: Int,
+    /** True when the result limit cut the list short: counts then read "10+". */
+    private val capped: Boolean = false,
     private val close: (() -> Unit)? = null,
     private val select: (Snippet) -> Unit
 ) {
@@ -74,6 +76,11 @@ internal class SuggestionPanels(
         }
     }
     private class Holder(val root: View, val bind: (Int) -> Unit) : RecyclerView.ViewHolder(root)
+
+    companion object {
+        /** Grid column choice, kept for the life of the service process. */
+        @Volatile internal var singleColumn = false
+    }
     private fun adapter(create: () -> Holder) = object : RecyclerView.Adapter<Holder>() {
         override fun getItemCount() = rows.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = create()
@@ -96,11 +103,14 @@ internal class SuggestionPanels(
             maxWidth = this@SuggestionPanels.width / 2
         })
         header.addView(label(12, palette.muted, true).apply {
-            text = if (ko) "${rows.size}개" else rows.size.toString()
+            val shown = if (capped) "${rows.size}+" else rows.size.toString()
+            text = if (ko) "${shown}개" else shown
             letterSpacing = .08f
             setPadding(dp(8), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        val columns = if (width >= dp(320) && fontScale <= 1.24f && rows.size > 1) 2 else 1
+        // The user's one/two column choice outlives a single keystroke.
+        val columns = if (width >= dp(320) && fontScale <= 1.24f && rows.size > 1 && !singleColumn) 2 else 1
+        val canSplit = width >= dp(320) && fontScale <= 1.24f && rows.size > 1
         val manager = GridLayoutManager(context, columns)
         val measure = label(14, ink).paint
         val halfWidth = width / 2 - dp(38)
@@ -130,9 +140,13 @@ internal class SuggestionPanels(
                         MotionEvent.ACTION_MOVE -> {
                             val dx = e.x - startX
                             if (kotlin.math.abs(dx) > dp(42) && kotlin.math.abs(dx) > kotlin.math.abs(e.y - startY) * 2) {
-                                val first = manager.findFirstVisibleItemPosition().coerceAtLeast(0)
-                                val next = if (dx < 0) (first / 6 + 1) * 6 else ((first - 1) / 6) * 6
-                                if (next in rows.indices) manager.scrollToPositionWithOffset(next, 0)
+                                // Page by what is actually on screen: wide cards take a whole row.
+                                val first = manager.findFirstCompletelyVisibleItemPosition()
+                                    .takeIf { it >= 0 } ?: manager.findFirstVisibleItemPosition().coerceAtLeast(0)
+                                val last = manager.findLastCompletelyVisibleItemPosition().coerceAtLeast(first)
+                                val page = (last - first + 1).coerceAtLeast(1)
+                                val next = if (dx < 0) first + page else (first - page).coerceAtLeast(0)
+                                if (next in rows.indices && next != first) manager.scrollToPositionWithOffset(next, 0)
                                 return true
                             }
                         }
@@ -141,17 +155,21 @@ internal class SuggestionPanels(
                 }
             })
         }
-        if (columns > 1) {
+        if (canSplit) {
             val change = label(20, palette.muted).apply {
                 gravity = Gravity.CENTER
-                text = "☰"
-                contentDescription = if (ko) "한 열로 보기" else "Single column"
-                setOnClickListener {
-                    val single = manager.spanCount == 2
-                    manager.spanCount = if (single) 1 else 2
+                fun describe() {
+                    val single = manager.spanCount == 1
                     text = if (single) "⊞" else "☰"
                     contentDescription = if (single) (if (ko) "두 열로 보기" else "Two columns")
                         else (if (ko) "한 열로 보기" else "Single column")
+                }
+                describe()
+                setOnClickListener {
+                    val single = manager.spanCount == 2
+                    singleColumn = single
+                    manager.spanCount = if (single) 1 else 2
+                    describe()
                 }
             }
             header.addView(change, dp(44), dp(48))
@@ -284,6 +302,7 @@ internal class SuggestionPanels(
             }
             Holder(key) { i ->
                 key.text = badge(i)
+                // Tap a number to preview it; tap the same number again to insert it.
                 // Recycled keys must not keep a shrunken size from a longer label.
                 if (key.text.length > 2) key.setAutoSizeTextTypeUniformWithConfiguration(10, 17, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 else { key.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE); key.textSize = 17f }
@@ -291,7 +310,7 @@ internal class SuggestionPanels(
                 key.isSelected = chosen == i
                 key.setTextColor(if (key.isSelected) palette.onSolid else palette.text)
                 key.background = if (key.isSelected) touch(11, palette.solid, Color.TRANSPARENT) else null
-                key.setOnClickListener { choose(i) }
+                key.setOnClickListener { if (chosen == i) select(rows[i]) else choose(i) }
             }
         }
         // With overflow, leave horizontal drag to RecyclerView so every number remains reachable.

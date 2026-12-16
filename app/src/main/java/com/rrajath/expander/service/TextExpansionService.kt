@@ -475,7 +475,8 @@ class TextExpansionService : AccessibilityService() {
             getSuggestionColorMode(this),
             visibleKeyboardTop(),
             getSuggestionResultColor(this),
-            getCustomResultColor(this), token.value
+            getCustomResultColor(this), token.value,
+            capped = limit != Int.MAX_VALUE && matches.size >= limit
         )
         if (!suggestionOverlay.isShowing) { dismissSuggestions(); return }
         verifySuggestionWindowAfterTransition()
@@ -534,7 +535,8 @@ class TextExpansionService : AccessibilityService() {
             val bounds = Rect().also(target.node::getBoundsInScreen)
             suggestionOverlay.show(target.matches, bounds,
                 getSuggestionMenuLayout(this), getSuggestionColorMode(this), keyboardTop,
-                getSuggestionResultColor(this), getCustomResultColor(this), target.token.value)
+                getSuggestionResultColor(this), getCustomResultColor(this), target.token.value,
+                capped = getPartialSuggestionsMaxResults(this).let { it != Int.MAX_VALUE && target.matches.size >= it })
             if (!suggestionOverlay.isShowing) dismissSuggestions()
         } catch (_: Exception) {
             // A target can disappear between a window snapshot and a node refresh.
