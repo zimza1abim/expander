@@ -35,16 +35,16 @@ internal fun ColorWheelPicker(initialColor: Int, enabled: Boolean, onColorChange
     val spectrum = remember { listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red) }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Text("Drag to choose a color", style = MaterialTheme.typography.bodySmall,
+        Text("원을 끌어서 색을 고르세요", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Canvas(Modifier.padding(top = 12.dp).size(208.dp)
             .semantics {
-                contentDescription = "Color wheel. Hue ${hue.toInt()} degrees, saturation ${(saturation * 100).toInt()} percent"
+                contentDescription = "색상환. 색상 ${hue.toInt()}도, 채도 ${(saturation * 100).toInt()}퍼센트"
                 if (enabled) customActions = listOf(
-                    CustomAccessibilityAction("Next hue") { hue = (hue + 15f) % 360f; publish(); true },
-                    CustomAccessibilityAction("Previous hue") { hue = (hue + 345f) % 360f; publish(); true },
-                    CustomAccessibilityAction("More saturated") { saturation = (saturation + .1f).coerceAtMost(1f); publish(); true },
-                    CustomAccessibilityAction("Less saturated") { saturation = (saturation - .1f).coerceAtLeast(0f); publish(); true }
+                    CustomAccessibilityAction("다음 색상") { hue = (hue + 15f) % 360f; publish(); true },
+                    CustomAccessibilityAction("이전 색상") { hue = (hue + 345f) % 360f; publish(); true },
+                    CustomAccessibilityAction("채도 높이기") { saturation = (saturation + .1f).coerceAtMost(1f); publish(); true },
+                    CustomAccessibilityAction("채도 낮추기") { saturation = (saturation - .1f).coerceAtLeast(0f); publish(); true }
                 )
             }
             .pointerInput(enabled) {
@@ -81,9 +81,9 @@ internal fun ColorWheelPicker(initialColor: Int, enabled: Boolean, onColorChange
             drawCircle(Color.White, 9.dp.toPx(), marker, style = Stroke(2.dp.toPx()))
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Brightness", style = MaterialTheme.typography.labelMedium)
+            Text("밝기", style = MaterialTheme.typography.labelMedium)
             Slider(value = brightness, onValueChange = { brightness = it; publish() }, enabled = enabled,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { contentDescription = "Color brightness" })
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { contentDescription = "색 밝기" })
             Text("${(brightness * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
         }
     }

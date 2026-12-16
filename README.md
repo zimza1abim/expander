@@ -232,14 +232,14 @@ Use Java's SimpleDateFormat patterns for custom date/time formatting:
 ### Import/Export Snippets
 
 **Export:**
-1. Go to **Settings** → **Export Snippets**
-2. Choose save location
+1. Go to **Settings** → **Backup & Restore** → **Back up all triggers**
+2. Choose a private location for the unencrypted backup. All triggers are included, even when a search is active.
 3. File saved as `expander_snippets_[timestamp].json`
 
 **Import:**
-1. Go to **Settings** → **Import Snippets**
+1. Go to **Settings** → **Backup & Restore** → **Restore triggers**
 2. Select JSON file
-3. Snippets are added to your collection
+3. Review the counts and select **Restore**. Matching trigger and expansion pairs are skipped. New entries keep their enabled state and dates.
 
 **JSON Format:**
 ```json
@@ -337,7 +337,7 @@ Potential future enhancements:
 - [ ] Cloud backup/sync
 - [ ] Snippet categories and folders
 - [ ] Usage statistics
-- [ ] Snippet suggestions
+- [x] Snippet suggestions
 - [ ] Rich text formatting
 - [ ] Case transformation options
 

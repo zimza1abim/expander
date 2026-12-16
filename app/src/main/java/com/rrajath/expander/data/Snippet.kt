@@ -11,5 +11,6 @@ data class Snippet(
     val expansion: String,
     val isEnabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val alias: String? = null
 )

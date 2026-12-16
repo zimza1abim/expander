@@ -1,57 +1,69 @@
 package com.rrajath.expander.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+private val night = darkColorScheme(
+    primary = Fog, onPrimary = Night,
+    primaryContainer = Ash, onPrimaryContainer = Fog,
+    secondary = MintNight, onSecondary = Night,
+    secondaryContainer = Ash, onSecondaryContainer = Fog,
+    tertiary = BloomNight, onTertiary = Night,
+    background = Night, onBackground = Fog,
+    surface = Coal, onSurface = Fog,
+    surfaceVariant = Ash, onSurfaceVariant = Smoke,
+    surfaceContainer = Coal, surfaceContainerHigh = Ash, surfaceContainerHighest = Ash,
+    surfaceContainerLow = Coal, surfaceContainerLowest = Night,
+    inverseSurface = Fog, inverseOnSurface = Night,
+    outline = Smoke, outlineVariant = NightLine,
+    error = EmberNight, onError = Night
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+private val day = lightColorScheme(
+    primary = Ink, onPrimary = Paper,
+    primaryContainer = Sand, onPrimaryContainer = Ink,
+    secondary = Mint, onSecondary = Paper,
+    secondaryContainer = Sand, onSecondaryContainer = Ink,
+    tertiary = Bloom, onTertiary = Paper,
+    background = Bone, onBackground = Ink,
+    surface = Paper, onSurface = Ink,
+    surfaceVariant = Sand, onSurfaceVariant = Graphite,
+    surfaceContainer = Paper, surfaceContainerHigh = Paper, surfaceContainerHighest = Sand,
+    surfaceContainerLow = Paper, surfaceContainerLowest = Paper,
+    inverseSurface = Ink, inverseOnSurface = Paper,
+    outline = Graphite, outlineVariant = Hairline,
+    error = Ember, onError = Paper
 )
+
+/** Colors Material has no slot for. */
+@Immutable
+data class ExpanderAccents(val bloom: Color, val on: Color, val hairline: Color, val tones: List<Color>)
+
+val LocalAccents = staticCompositionLocalOf {
+    ExpanderAccents(Bloom, Mint, Hairline, Tones)
+}
 
 @Composable
-fun ExpanderTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
+fun ExpanderTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val accents = if (darkTheme) ExpanderAccents(BloomNight, MintNight, NightLine, Tones)
+        else ExpanderAccents(Bloom, Mint, Hairline, Tones)
+    CompositionLocalProvider(LocalAccents provides accents) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) night else day,
+            // Stark, nearly square surfaces. Only actions are pills.
+            shapes = Shapes(
+                extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(6.dp),
+                medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(14.dp),
+                extraLarge = RoundedCornerShape(20.dp)
+            ),
+            typography = Typography, content = content
+        )
     }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
 }

@@ -6,6 +6,10 @@ import org.junit.Test
 
 class ExpansionUndoTest {
 
+    @Test fun clearingEntireFieldDoesNotRestoreTrigger() {
+        assertFalse(ExpansionUndo.shouldUndo("", "", "QA-000-12"))
+    }
+
     // ---- shouldUndo -------------------------------------------------------
 
     @Test

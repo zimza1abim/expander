@@ -107,4 +107,9 @@ class SnippetProcessorTest {
             result
         )
     }
+
+    @org.junit.Test fun excessiveDateOffsetStaysLiteral() {
+        val input = "{{date+99999999999999y}}"
+        org.junit.Assert.assertEquals(input, SnippetProcessor.process(input))
+    }
 }

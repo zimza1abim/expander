@@ -23,7 +23,7 @@ class TextExpansionService : AccessibilityService() {
     private lateinit var repository: SnippetRepository
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
-    private var snippetsCache: List<Snippet> = emptyList()
+    private var byTrigger: Map<String, Snippet> = emptyMap()
     private var rankedSuggestions: List<Snippet> = emptyList()
     private lateinit var suggestionOverlay: SnippetSuggestionOverlay
     private var suggestionTarget: SuggestionTarget? = null
@@ -40,11 +40,22 @@ class TextExpansionService : AccessibilityService() {
 
     // Undo tracking
     private var lastExpansion: ExpansionHistory? = null
+    // Text restored by backspace-undo; the next space keeps the literal trigger.
+    private var suppression: Suppression? = null
+
+    private data class Suppression(val field: AccessibilityNodeInfo, val text: String)
+
+    // A word whose popup the user closed with ✕. It stays closed while they keep
+    // typing that same word, and comes back for the next word.
+    private var closedWord: ClosedWord? = null
+
+    private data class ClosedWord(val field: AccessibilityNodeInfo, val start: Int, val value: String)
 
     private data class ExpansionHistory(
         val trigger: String,
         val expansion: String,
-        val textBeforeTrigger: String
+        val textBeforeTrigger: String,
+        val field: AccessibilityNodeInfo
     )
 
     private data class SuggestionTarget(
@@ -66,8 +77,8 @@ class TextExpansionService : AccessibilityService() {
         private const val KEY_RESULT_COLOR = "suggestion_result_color"
         private const val KEY_CUSTOM_RESULT_COLOR = "suggestion_custom_result_color"
 
-        const val DEFAULT_PARTIAL_SUGGESTIONS_MIN_LENGTH = 3
-        const val DEFAULT_PARTIAL_SUGGESTIONS_MAX_RESULTS = 5
+        const val DEFAULT_PARTIAL_SUGGESTIONS_MIN_LENGTH = 2
+        const val DEFAULT_PARTIAL_SUGGESTIONS_MAX_RESULTS = Int.MAX_VALUE
         // Punctuation that should never have a space before it. If the keyboard's
         // symbol popup inserts one of these after a trailing space, the space is
         // removed and moved to after the punctuation instead. User-configurable via
@@ -134,16 +145,17 @@ class TextExpansionService : AccessibilityService() {
         fun getPartialSuggestionsMaxResults(context: Context): Int =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getInt(KEY_PARTIAL_SUGGESTIONS_MAX_RESULTS, DEFAULT_PARTIAL_SUGGESTIONS_MAX_RESULTS)
-                .coerceIn(1, 10)
+                .coerceAtLeast(1)
 
         fun setPartialSuggestionsMaxResults(context: Context, value: Int) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putInt(KEY_PARTIAL_SUGGESTIONS_MAX_RESULTS, value.coerceIn(1, 10)).apply()
+                .putInt(KEY_PARTIAL_SUGGESTIONS_MAX_RESULTS, value.coerceAtLeast(1)).apply()
         }
 
         fun getSuggestionMenuLayout(context: Context): SuggestionMenuLayout {
             val stored = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_SUGGESTION_MENU_LAYOUT, SuggestionMenuLayout.LIST.name)
+                .getString(KEY_SUGGESTION_MENU_LAYOUT, SuggestionMenuLayout.CARD_GRID.name)
+            if (stored == "HORIZONTAL") return SuggestionMenuLayout.LIST
             return runCatching { SuggestionMenuLayout.valueOf(stored ?: "") }
                 .getOrDefault(SuggestionMenuLayout.LIST)
         }
@@ -198,7 +210,12 @@ class TextExpansionService : AccessibilityService() {
                 context.contentResolver,
                 android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             )
-            return enabledServices?.contains(expectedComponentName) == true
+            // Exact component match: a substring test also matched other services
+            // whose names merely start with ours.
+            return enabledServices?.split(':')?.any {
+                it.equals(expectedComponentName, ignoreCase = true) ||
+                    it.equals("${context.packageName}/.service.TextExpansionService", ignoreCase = true)
+            } == true
         }
     }
 
@@ -206,7 +223,7 @@ class TextExpansionService : AccessibilityService() {
         super.onCreate()
         val database = AppDatabase.getDatabase(applicationContext)
         repository = SnippetRepository(database.snippetDao())
-        suggestionOverlay = SnippetSuggestionOverlay(this, ::insertSuggestion)
+        suggestionOverlay = SnippetSuggestionOverlay(this, onClosed = ::closeSuggestions, onSelected = ::insertSuggestion)
         ThemePreferences.init(this)
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(preferencesListener)
         getSharedPreferences("theme_prefs", Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(preferencesListener)
@@ -215,8 +232,15 @@ class TextExpansionService : AccessibilityService() {
         // Load snippets into cache
         serviceScope.launch {
             repository.getEnabledSnippets().collect { snippets ->
-                snippetsCache = snippets
-                rankedSuggestions = SnippetSuggestionMatcher.ranked(snippets)
+                val (index, ranked) = withContext(Dispatchers.Default) {
+                    val index = java.util.TreeMap<String, Snippet>(String.CASE_INSENSITIVE_ORDER)
+                    // Several snippets may share a trigger. Space-expansion uses the
+                    // most recently edited one, so the result never depends on row order.
+                    snippets.sortedByDescending { it.updatedAt }.forEach { index.putIfAbsent(it.trigger, it) }
+                    index to SnippetSuggestionMatcher.ranked(snippets)
+                }
+                byTrigger = index
+                rankedSuggestions = ranked
                 // Invalidate a visible candidate if it was edited or disabled.
                 dismissSuggestions()
             }
@@ -260,7 +284,7 @@ class TextExpansionService : AccessibilityService() {
                 val text = target.node.text?.toString().orEmpty()
                 val token = SnippetSuggestionMatcher.tokenAtCursor(text, target.node.textSelectionStart)
                 // Selection may arrive before the corresponding typing event.
-                if (text == target.text && token != target.token) dismissSuggestions()
+                if (text != target.text || token != target.token) dismissSuggestions()
             }
             return
         }
@@ -272,7 +296,13 @@ class TextExpansionService : AccessibilityService() {
 
         try {
             // Keyboard candidate labels and background fields also emit text events.
-            if (!source.isEditable || !source.isFocused || source.isPassword) return
+            if (!source.isEditable || !source.isFocused) return
+            if (source.isPassword || source.packageName == packageName) {
+                lastExpansion = null
+                suppression = null
+                dismissSuggestions()
+                return
+            }
             inputRefreshJob?.cancel()
             inputRefreshJob = null
             val nodeText = source.text?.toString().orEmpty()
@@ -281,7 +311,22 @@ class TextExpansionService : AccessibilityService() {
             val currentText = if (eventText != null && (nodeText == before || nodeText == eventText) && SuggestionInputCursor.changeEnd(eventText,
                     before, event.fromIndex, event.addedCount, event.removedCount) != null) eventText else nodeText
 
-            // Check for backspace undo
+            // Empty Android editors can expose the hint as both node.text and event.text.
+            if (source.isShowingHintText || (before != null && before.isNotEmpty() &&
+                event.fromIndex == 0 && event.removedCount == before.length && event.addedCount == 0)) {
+                lastExpansion = null
+                suppression = null
+                dismissSuggestions()
+                return
+            }
+            // A bulk clear or a different editor must not resurrect a previous shortcut.
+            lastExpansion?.let { history ->
+                if (source != history.field || currentText.isEmpty() ||
+                    (before != null && before != history.textBeforeTrigger + history.expansion &&
+                        currentText != history.textBeforeTrigger + history.expansion)) {
+                    lastExpansion = null
+                }
+            }
             if (shouldUndoExpansion(currentText)) {
                 undoExpansion(source)
                 return
@@ -298,16 +343,29 @@ class TextExpansionService : AccessibilityService() {
                 // Text ends with a space: candidate for expansion.
                 currentText.endsWith(" ") && currentText.isNotEmpty() -> {
                     dismissSuggestions()
-                    if (!applySmartPunctuationSpacing(source, currentText)) {
+                    val literal = suppression?.let {
+                        it.field == source && ExpansionGate.isSuppressed(currentText, it.text)
+                    } == true
+                    suppression = null
+                    if (!literal && ExpansionGate.typedTrailingSpace(currentText, before, event.fromIndex,
+                            event.addedCount, event.removedCount) &&
+                        !applySmartPunctuationSpacing(source, currentText)) {
                         processTextForExpansion(source, currentText)
                     }
                 }
 
                 else -> {
+                    if (suppression?.text != currentText) suppression = null
                     val cursor = SuggestionInputCursor.resolve(currentText, event.beforeText?.toString(),
                         event.fromIndex, event.addedCount, event.removedCount,
                         source.textSelectionStart, source.textSelectionEnd)
-                    updateSuggestions(source, currentText, cursor)
+                    // An IME can announce a replacement before the editor commits it.
+                    // Do not show a longer event token over a shorter live field.
+                    if (currentText != nodeText || (eventText != null && eventText != nodeText)) {
+                        dismissSuggestions()
+                    } else {
+                        updateSuggestions(source, currentText, cursor)
+                    }
                     scheduleInputRefresh(source, currentText)
                 }
             }
@@ -339,7 +397,10 @@ class TextExpansionService : AccessibilityService() {
                 for (pause in listOf(60L, 120L)) {
                     delay(pause)
                     if (!node.refresh() || !node.isFocused || !node.isVisibleToUser ||
-                        node.text?.toString() != expectedText || visibleKeyboardTop() == null) return@launch
+                        node.isPassword || node.isShowingHintText || node.text?.toString() != expectedText || (keyboardWasVisible && visibleKeyboardTop() == null)) {
+                        dismissSuggestions(cancelPendingInput = false)
+                        return@launch
+                    }
                     val activeApp = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
                     if (activeApp != null && activeApp.id != node.windowId) return@launch
                     updateSuggestions(node, expectedText)
@@ -356,7 +417,7 @@ class TextExpansionService : AccessibilityService() {
 
     private fun updateSuggestions(source: AccessibilityNodeInfo, text: String, cursorOverride: Int? = null) {
         if (!arePartialSuggestionsEnabled(this) || !source.isEditable || !source.isFocused || !source.isVisibleToUser ||
-            source.isPassword || (cursorOverride == null && source.textSelectionStart != source.textSelectionEnd)) {
+            source.isPassword || source.isShowingHintText || (cursorOverride == null && source.textSelectionStart != source.textSelectionEnd)) {
             dismissSuggestions(cancelPendingInput = false)
             return
         }
@@ -369,11 +430,36 @@ class TextExpansionService : AccessibilityService() {
             return
         }
 
-        val matches = SnippetSuggestionMatcher.findRanked(
-            snippets = rankedSuggestions,
+        closedWord?.let { closed ->
+            if (closed.field == source && closed.start == token.start &&
+                token.value.startsWith(closed.value, ignoreCase = true)) {
+                dismissSuggestions(cancelPendingInput = false)
+                return
+            }
+            closedWord = null
+        }
+
+        val minimum = getPartialSuggestionsMinLength(this)
+        val liveCursor = source.textSelectionStart
+        if (cursorOverride != null && liveCursor in 0 until cursor &&
+            SnippetSuggestionMatcher.tokenAtCursor(text, liveCursor)?.let {
+                SnippetSuggestionMatcher.meetsMinimum(it.value, minimum)
+            } != true) {
+            dismissSuggestions(cancelPendingInput = false)
+            return
+        }
+        // The IME retries the same token during composition. Only narrow a complete result set.
+        val previous = suggestionTarget
+        val limit = getPartialSuggestionsMaxResults(this)
+        val base = if (previous != null && previous.matches.size < limit &&
+            token.value.startsWith(previous.token.value, ignoreCase = true)) previous.matches else rankedSuggestions
+        val matches = if (previous != null && previous.token == token &&
+            previous.text == text && SnippetSuggestionMatcher.meetsMinimum(token.value, minimum)) previous.matches
+        else SnippetSuggestionMatcher.findRanked(
+            snippets = base,
             token = token.value,
-            minimumLength = getPartialSuggestionsMinLength(this),
-            maximumResults = getPartialSuggestionsMaxResults(this)
+            minimumLength = minimum,
+            maximumResults = limit
         )
         if (matches.isEmpty()) {
             dismissSuggestions(cancelPendingInput = false)
@@ -389,7 +475,7 @@ class TextExpansionService : AccessibilityService() {
             getSuggestionColorMode(this),
             visibleKeyboardTop(),
             getSuggestionResultColor(this),
-            getCustomResultColor(this)
+            getCustomResultColor(this), token.value
         )
         if (!suggestionOverlay.isShowing) { dismissSuggestions(); return }
         verifySuggestionWindowAfterTransition()
@@ -432,19 +518,24 @@ class TextExpansionService : AccessibilityService() {
                 !arePartialSuggestionsEnabled(this@TextExpansionService) ||
                 (keyboardWasVisible && keyboardTop == null) ||
                 !target.node.refresh() || !target.node.isFocused || !target.node.isVisibleToUser ||
+                target.node.isPassword || target.node.isShowingHintText || !target.node.isEditable ||
                 (activeApplication != null && activeApplication.id != target.node.windowId)) {
                 dismissSuggestions()
                 return
             }
             // Follow a field that moves when the keyboard resizes or the app scrolls.
-            if (target.node.text?.toString() == target.text) {
-                val bounds = Rect().also(target.node::getBoundsInScreen)
-                suggestionOverlay.show(target.matches, bounds,
-                    getSuggestionMenuLayout(this@TextExpansionService),
-                    getSuggestionColorMode(this@TextExpansionService), keyboardTop,
-                    getSuggestionResultColor(this), getCustomResultColor(this))
-                if (!suggestionOverlay.isShowing) dismissSuggestions()
+            val live = target.node.text?.toString()
+            if (live != target.text || target.node.textSelectionStart != target.node.textSelectionEnd ||
+                SnippetSuggestionMatcher.tokenAtCursor(live, target.node.textSelectionStart) != target.token ||
+                !SnippetSuggestionMatcher.meetsMinimum(target.token.value, getPartialSuggestionsMinLength(this))) {
+                dismissSuggestions()
+                return
             }
+            val bounds = Rect().also(target.node::getBoundsInScreen)
+            suggestionOverlay.show(target.matches, bounds,
+                getSuggestionMenuLayout(this), getSuggestionColorMode(this), keyboardTop,
+                getSuggestionResultColor(this), getCustomResultColor(this), target.token.value)
+            if (!suggestionOverlay.isShowing) dismissSuggestions()
         } catch (_: Exception) {
             // A target can disappear between a window snapshot and a node refresh.
             dismissSuggestions()
@@ -464,9 +555,12 @@ class TextExpansionService : AccessibilityService() {
         try {
             val activeApp = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
             if (activeApp != null && activeApp.id != target.node.windowId) return
-            if (!target.node.refresh() || !target.node.isFocused || !target.node.isVisibleToUser ||
+            if (!isServiceEnabled(this) || !arePartialSuggestionsEnabled(this) ||
+                !target.node.refresh() || !target.node.isFocused || !target.node.isVisibleToUser ||
+                target.node.isPassword || target.node.isShowingHintText || !target.node.isEditable || snippet !in target.matches ||
                 target.node.textSelectionStart != target.node.textSelectionEnd) return
             val currentText = target.node.text?.toString() ?: return
+            if (currentText != target.text || target.node.textSelectionStart != target.token.end) return
             val currentToken = SnippetSuggestionMatcher.tokenAtCursor(
                 currentText,
                 target.node.textSelectionStart.takeIf { it in 0..currentText.length } ?: target.token.end
@@ -493,7 +587,8 @@ class TextExpansionService : AccessibilityService() {
                     lastExpansion = ExpansionHistory(
                         trigger = currentToken.value,
                         expansion = expansion,
-                        textBeforeTrigger = currentText.substring(0, currentToken.start)
+                        textBeforeTrigger = currentText.substring(0, currentToken.start),
+                        field = AccessibilityNodeInfo(target.node)
                     )
                 }
             }
@@ -502,6 +597,14 @@ class TextExpansionService : AccessibilityService() {
         } finally {
             clearSuggestionTarget()
         }
+    }
+
+    private fun closeSuggestions() {
+        val target = suggestionTarget
+        if (target != null) {
+            closedWord = ClosedWord(AccessibilityNodeInfo(target.node), target.token.start, target.token.value)
+        }
+        dismissSuggestions()
     }
 
     private fun replaceSuggestionTarget(node: AccessibilityNodeInfo, token: TypedToken, matches: List<Snippet>, text: String) {
@@ -544,7 +647,7 @@ class TextExpansionService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, restoredText)
             }
 
-            source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            if (!source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) return
 
             // Move cursor to the end
             arguments.clear()
@@ -558,8 +661,9 @@ class TextExpansionService : AccessibilityService() {
             )
             source.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)
 
-            // Clear the undo history after using it
+            // Clear the undo history after using it, and keep the restored word literal.
             lastExpansion = null
+            suppression = Suppression(AccessibilityNodeInfo(source), restoredText)
         } catch (e: Exception) {
             // Silently handle errors
         }
@@ -592,16 +696,9 @@ class TextExpansionService : AccessibilityService() {
     }
 
     private fun processTextForExpansion(source: AccessibilityNodeInfo, text: String) {
-        // Extract the last word (before the space)
-        val words = text.trim().split(Regex("\\s+"))
-        if (words.isEmpty()) return
-
-        val lastWord = words.last()
-
-        // Check if this word matches any trigger
-        val matchingSnippet = snippetsCache.firstOrNull { snippet ->
-            snippet.trigger.equals(lastWord, ignoreCase = true)
-        } ?: return
+        // Inspect only the token immediately before the newly typed space.
+        val lastWord = SnippetSuggestionMatcher.tokenAtCursor(text, text.lastIndex)?.value ?: return
+        val matchingSnippet = byTrigger[lastWord] ?: return
 
         // Process dynamic placeholders
         val processedExpansion = SnippetProcessor.process(matchingSnippet.expansion)
@@ -621,19 +718,13 @@ class TextExpansionService : AccessibilityService() {
             val textBeforeTrigger = currentText.dropLast(trigger.length + 1)
             val newText = textBeforeTrigger + expansion
 
-            // Save expansion history for undo
-            lastExpansion = ExpansionHistory(
-                trigger = trigger,
-                expansion = expansion,
-                textBeforeTrigger = textBeforeTrigger
-            )
-
             // Set the new text using ACTION_SET_TEXT
             val arguments = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
             }
 
-            source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            if (!source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) return
+            lastExpansion = ExpansionHistory(trigger, expansion, textBeforeTrigger, AccessibilityNodeInfo(source))
 
             // Move cursor to the end
             arguments.clear()
@@ -653,6 +744,8 @@ class TextExpansionService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        lastExpansion = null
+        suppression = null
         dismissSuggestions()
     }
 
@@ -666,7 +759,9 @@ class TextExpansionService : AccessibilityService() {
     }
 }
 
-enum class SuggestionMenuLayout { LIST, HORIZONTAL }
+enum class SuggestionMenuLayout(val title: String) {
+    CARD_GRID("Card Grid"), NUMBER_STRIP("Number Strip"), LIST("Quick Dock"), FULL("Full list")
+}
 enum class SuggestionColorMode { AUTO, DARK, LIGHT }
 
 /**
@@ -678,6 +773,30 @@ enum class SuggestionColorMode { AUTO, DARK, LIGHT }
  * `textBeforeTrigger + expansion` (expansion already has its dynamic placeholders
  * resolved).
  */
+/** Pure checks for whether a text event should trigger an expansion. */
+internal object ExpansionGate {
+    /**
+     * True only when the newest edit put a space at the very end of the field.
+     * Deleting inside the text, pasting in the middle, or moving the cursor must not
+     * expand a trigger that only happens to sit before an old trailing space.
+     * When the event carries no usable range, keep the old behaviour: the cursor is
+     * not a safe fallback because editors often report it before the new character.
+     */
+    fun typedTrailingSpace(text: String, before: String?, from: Int, added: Int, removed: Int): Boolean {
+        if (!text.endsWith(' ')) return false
+        if (added == 0 && removed > 0) return false
+        val end = SuggestionInputCursor.changeEnd(text, before, from, added, removed) ?: return true
+        return added > 0 && end == text.length
+    }
+
+    /**
+     * After backspace restores a trigger, the user clearly wants the literal word.
+     * The next space right after it must not expand it again.
+     */
+    fun isSuppressed(text: String, suppressedText: String?): Boolean =
+        suppressedText != null && text == "$suppressedText "
+}
+
 internal object ExpansionUndo {
 
     /**
@@ -692,7 +811,7 @@ internal object ExpansionUndo {
      */
     fun shouldUndo(currentText: String, textBeforeTrigger: String, expansion: String): Boolean {
         val fullExpandedText = textBeforeTrigger + expansion
-        return currentText.length < fullExpandedText.length &&
+        return currentText.isNotEmpty() && currentText.length < fullExpandedText.length &&
             currentText.startsWith(textBeforeTrigger) &&
             fullExpandedText.startsWith(currentText)
     }

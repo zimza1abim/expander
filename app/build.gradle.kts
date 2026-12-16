@@ -19,6 +19,7 @@ val appVersionCode: Int = appVersionName.split(".").let { parts ->
 }
 
 android {
+    testOptions.unitTests.isIncludeAndroidResources = true
     namespace = "com.rrajath.expander"
     compileSdk = 36
 
@@ -87,6 +88,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -111,6 +113,7 @@ dependencies {
     implementation(libs.gson)
 
     testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:4.16")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

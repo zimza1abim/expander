@@ -9,6 +9,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.rrajath.expander.ui.components.SectionLabel
+import com.rrajath.expander.ui.theme.LocalAccents
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,10 +52,10 @@ fun SettingsScreen(
     var smartPunctuationEnabled by remember { mutableStateOf(TextExpansionService.isSmartPunctuationEnabled(context)) }
     var smartPunctuationChars by remember { mutableStateOf(TextExpansionService.getSmartPunctuationCharsRaw(context)) }
     var partialSuggestionsEnabled by remember { mutableStateOf(TextExpansionService.arePartialSuggestionsEnabled(context)) }
-    var partialSuggestionsMinLength by remember { mutableStateOf(TextExpansionService.getPartialSuggestionsMinLength(context).toString()) }
-    var partialSuggestionsMaxResults by remember { mutableStateOf(TextExpansionService.getPartialSuggestionsMaxResults(context).toString()) }
-    var useHorizontalSuggestionMenu by remember {
-        mutableStateOf(TextExpansionService.getSuggestionMenuLayout(context) == SuggestionMenuLayout.HORIZONTAL)
+    var partialSuggestionsMinLength by remember { mutableIntStateOf(TextExpansionService.getPartialSuggestionsMinLength(context)) }
+    var partialSuggestionsMaxResults by remember { mutableStateOf(TextExpansionService.getPartialSuggestionsMaxResults(context).takeUnless { it == Int.MAX_VALUE }?.toString().orEmpty()) }
+    var selectedLayout by remember {
+        mutableStateOf(TextExpansionService.getSuggestionMenuLayout(context))
     }
     var resultColor by remember { mutableStateOf(TextExpansionService.getSuggestionResultColor(context)) }
     var customResultColor by remember { mutableIntStateOf(TextExpansionService.getCustomResultColor(context)) }
@@ -70,16 +75,16 @@ fun SettingsScreen(
         )
     }
 
+    val colors = MaterialTheme.colorScheme
     Scaffold(
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text("설정", style = MaterialTheme.typography.titleLarge) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 }
             )
@@ -88,305 +93,178 @@ fun SettingsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(paddingValues).consumeWindowInsets(paddingValues).imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
-            // Service Status Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Text(
-                        text = "Service Status",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Enable Text Expansion",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = if (serviceEnabled) "Service is active" else "Service is disabled",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            )
-                        }
-                        Switch(
-                            checked = serviceEnabled,
-                            onCheckedChange = {
-                                serviceEnabled = it
-                                TextExpansionService.setServiceEnabled(context, it)
-                            }
-                        )
+            SettingsGroup("EXPAND  ·  자동 입력") {
+                SettingSwitch("자동 입력", "트리거 뒤에 스페이스를 누르면 문구로 바뀝니다.", serviceEnabled) {
+                    serviceEnabled = it
+                    TextExpansionService.setServiceEnabled(context, it)
+                }
+                Divider()
+                SettingsItem("접근성 설정", "안드로이드에서 Expander 권한 관리  →", {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                })
+            }
+            SettingsGroup("SUGGEST  ·  추천 메뉴") {
+                SettingSwitch("입력 중 추천", "트리거 앞부분을 입력하면 후보가 떠요.", partialSuggestionsEnabled) {
+                    partialSuggestionsEnabled = it
+                    TextExpansionService.setPartialSuggestionsEnabled(context, it)
+                }
+                Divider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("최소 글자 수", style = MaterialTheme.typography.bodyLarge)
+                        Text("이만큼 입력해야 메뉴가 열려요.", style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
                     }
+                    fun changeMinimum(delta: Int) {
+                        val next = (partialSuggestionsMinLength + delta).coerceIn(1, 20)
+                        TextExpansionService.setPartialSuggestionsMinLength(context, next)
+                        partialSuggestionsMinLength = TextExpansionService.getPartialSuggestionsMinLength(context)
+                    }
+                    Stepper(partialSuggestionsMinLength, partialSuggestionsEnabled,
+                        canDecrease = partialSuggestionsMinLength > 1, canIncrease = partialSuggestionsMinLength < 20,
+                        onDecrease = { changeMinimum(-1) }, onIncrease = { changeMinimum(1) })
+                }
+                TextField(
+                    value = partialSuggestionsMaxResults,
+                    onValueChange = { value ->
+                        val digits = value.filter { it.isDigit() }.take(4)
+                        val limit = digits.toIntOrNull()
+                        if (digits.isEmpty() || (limit != null && limit > 0)) {
+                            partialSuggestionsMaxResults = digits
+                            TextExpansionService.setPartialSuggestionsMaxResults(context, limit ?: Int.MAX_VALUE)
+                        }
+                    },
+                    enabled = partialSuggestionsEnabled,
+                    label = { Text("최대 표시 개수") },
+                    placeholder = { Text("비우면 전체") },
+                    trailingIcon = if (partialSuggestionsMaxResults.isNotEmpty()) {
+                        { TextButton(onClick = {
+                            partialSuggestionsMaxResults = ""
+                            TextExpansionService.setPartialSuggestionsMaxResults(context, Int.MAX_VALUE)
+                        }, enabled = partialSuggestionsEnabled) { Text("전체") } }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = colors.background, unfocusedContainerColor = colors.background,
+                        disabledContainerColor = colors.background,
+                        focusedIndicatorColor = colors.primary, unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Divider()
+                Text("메뉴 모양", style = MaterialTheme.typography.bodyLarge)
+                LayoutChooser(selectedLayout) { layout ->
+                    selectedLayout = layout
+                    TextExpansionService.setSuggestionMenuLayout(context, layout)
                 }
             }
-
-            // Optional prefix suggestions. Disabled by default to preserve the
-            // original exact-match-on-space behavior for existing users.
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
+            SettingsGroup("LOOK  ·  화면과 색상") {
+                SettingsItem("테마", when(currentTheme) {
+                    ThemeMode.SYSTEM -> "시스템 설정"
+                    ThemeMode.LIGHT -> "라이트 · Bone"
+                    ThemeMode.DARK -> "다크 · Ink"
+                }, { showThemeDialog = true })
+                Divider()
+                ResultColorPicker(
+                    selected = resultColor,
+                    customColor = customResultColor,
+                    enabled = partialSuggestionsEnabled,
+                    dark = currentTheme == ThemeMode.DARK ||
+                        (currentTheme == ThemeMode.SYSTEM && isSystemInDarkTheme()),
+                    onSelected = {
+                        resultColor = it
+                        TextExpansionService.setSuggestionResultColor(context, it)
+                    },
+                    onCustomColor = {
+                        customResultColor = it
+                        resultColor = SuggestionResultColor.CUSTOM
+                        TextExpansionService.setCustomResultColor(context, it)
+                    }
                 )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Partial Match Suggestions",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Preview matching snippets while typing",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            )
-                        }
-                        Switch(
-                            checked = partialSuggestionsEnabled,
-                            onCheckedChange = {
-                                partialSuggestionsEnabled = it
-                                TextExpansionService.setPartialSuggestionsEnabled(context, it)
-                            }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(
-                            value = partialSuggestionsMinLength,
-                            onValueChange = { value ->
-                                if (value.isEmpty() || value.toIntOrNull() in 1..20) {
-                                    partialSuggestionsMinLength = value
-                                    value.toIntOrNull()?.let {
-                                        TextExpansionService.setPartialSuggestionsMinLength(context, it)
-                                    }
-                                }
-                            },
-                            enabled = partialSuggestionsEnabled,
-                            label = { Text("Minimum characters") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = partialSuggestionsMaxResults,
-                            onValueChange = { value ->
-                                if (value.isEmpty() || value.toIntOrNull() in 1..10) {
-                                    partialSuggestionsMaxResults = value
-                                    value.toIntOrNull()?.let {
-                                        TextExpansionService.setPartialSuggestionsMaxResults(context, it)
-                                    }
-                                }
-                            },
-                            enabled = partialSuggestionsEnabled,
-                            label = { Text("Maximum results") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Suggestion menu layout",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                useHorizontalSuggestionMenu = false
-                                TextExpansionService.setSuggestionMenuLayout(context, SuggestionMenuLayout.LIST)
-                            },
-                            modifier = Modifier.weight(1f),
-                            border = BorderStroke(
-                                width = if (!useHorizontalSuggestionMenu) 2.dp else 1.dp,
-                                color = if (!useHorizontalSuggestionMenu) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (!useHorizontalSuggestionMenu) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-                            ),
-                            enabled = partialSuggestionsEnabled
-                        ) { Text("Vertical list") }
-                        OutlinedButton(
-                            onClick = {
-                                useHorizontalSuggestionMenu = true
-                                TextExpansionService.setSuggestionMenuLayout(context, SuggestionMenuLayout.HORIZONTAL)
-                            },
-                            modifier = Modifier.weight(1f),
-                            border = BorderStroke(
-                                width = if (useHorizontalSuggestionMenu) 2.dp else 1.dp,
-                                color = if (useHorizontalSuggestionMenu) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (useHorizontalSuggestionMenu) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-                            ),
-                            enabled = partialSuggestionsEnabled
-                        ) { Text("Horizontal bar") }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SettingsItem(
-                        title = "App theme",
-                        subtitle = "${currentTheme.name.lowercase().replaceFirstChar { it.uppercase() }} · App and suggestion menu",
-                        onClick = { showThemeDialog = true }
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    ResultColorPicker(
-                        selected = resultColor,
-                        customColor = customResultColor,
-                        enabled = partialSuggestionsEnabled,
-                        dark = currentTheme == ThemeMode.DARK ||
-                            (currentTheme == ThemeMode.SYSTEM && isSystemInDarkTheme()),
-                        onSelected = {
-                            resultColor = it
-                            TextExpansionService.setSuggestionResultColor(context, it)
-                        },
-                        onCustomColor = {
-                            customResultColor = it
-                            resultColor = SuggestionResultColor.CUSTOM
-                            TextExpansionService.setCustomResultColor(context, it)
-                        }
-                    )
-                }
             }
-
-            // Smart Punctuation Spacing Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Smart Punctuation Spacing",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Fixes \"you ? \" to \"you? \" when punctuation is typed after a space",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            )
-                        }
-                        Switch(
-                            checked = smartPunctuationEnabled,
-                            onCheckedChange = {
-                                smartPunctuationEnabled = it
-                                TextExpansionService.setSmartPunctuationEnabled(context, it)
-                            }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = smartPunctuationChars,
-                        onValueChange = {
-                            smartPunctuationChars = it
-                            TextExpansionService.setSmartPunctuationCharsRaw(context, it)
-                        },
-                        enabled = smartPunctuationEnabled,
-                        label = { Text("Punctuation (space-separated)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            SettingsGroup("PUNCTUATION  ·  문장 부호") {
+                SettingSwitch("자동 띄어쓰기", "‘안녕 ?’처럼 부호 앞 공백을 ‘안녕? ’으로 고쳐요.", smartPunctuationEnabled) {
+                    smartPunctuationEnabled = it
+                    TextExpansionService.setSmartPunctuationEnabled(context, it)
                 }
+                if (smartPunctuationEnabled) TextField(
+                    value = smartPunctuationChars,
+                    onValueChange = {
+                        smartPunctuationChars = it
+                        TextExpansionService.setSmartPunctuationCharsRaw(context, it)
+                    },
+                    label = { Text("공백으로 구분한 문장 부호") }, singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = colors.background, unfocusedContainerColor = colors.background,
+                        focusedIndicatorColor = colors.primary, unfocusedIndicatorColor = Color.Transparent),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
+            SettingsGroup("BACKUP  ·  백업과 복원") {
+                SettingsItem("전체 문구 백업", "꺼진 문구도 포함해요. 암호화되지 않은 JSON이니 안전한 곳에 보관하세요.", onExportClick)
+                Divider()
+                SettingsItem("문구 불러오기", "추가될 문구와 중복 개수를 먼저 보여 드려요.", onImportClick)
+            }
+            val version = remember(context) {
+                runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+            }
+            Text("EXPANDER ✿ ${version.orEmpty()}", style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 28.dp))
+        }
+    }
+}
 
-            // Accessibility Settings
-            SettingsItem(
-                title = "Accessibility Settings",
-                subtitle = "Grant accessibility permission",
-                onClick = {
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    context.startActivity(intent)
-                }
-            )
+@Composable
+private fun Divider() = HorizontalDivider(color = LocalAccents.current.hairline)
 
-            Divider()
+@Composable
+private fun Stepper(value: Int, enabled: Boolean, canDecrease: Boolean, canIncrease: Boolean,
+                    onDecrease: () -> Unit, onIncrease: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.border(1.dp, LocalAccents.current.hairline, CircleShape)) {
+        IconButton(onClick = onDecrease, enabled = enabled && canDecrease) {
+            Text("−", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(value.toString(), style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.widthIn(min = 22.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        IconButton(onClick = onIncrease, enabled = enabled && canIncrease) {
+            Text("+", style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
 
-            // Import/Export Section
-            Text(
-                text = "Backup & Restore",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            SettingsItem(
-                title = "Export Snippets",
-                subtitle = "Save snippets to JSON file",
-                onClick = onExportClick
-            )
-
-            SettingsItem(
-                title = "Import Snippets",
-                subtitle = "Load snippets from JSON file",
-                onClick = onImportClick
-            )
-
-            Divider()
-
-            // About Section
-            Text(
-                text = "About",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Expander",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "Version 1.0",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "A text expansion tool that works system-wide using accessibility services.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+@Composable
+private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel(title, Modifier.padding(start = 4.dp))
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                content()
             }
         }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, note: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(
+            checkedTrackColor = LocalAccents.current.on, checkedThumbColor = MaterialTheme.colorScheme.surface))
     }
 }
 
@@ -397,28 +275,10 @@ fun SettingsItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(vertical = 12.dp, horizontal = 4.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    Column(modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -432,9 +292,11 @@ private fun ResultColorPicker(
     onCustomColor: (Int) -> Unit
 ) {
     var draftColor by rememberSaveable(customColor) { mutableIntStateOf(customColor) }
-    val previewInk = if (selected == SuggestionResultColor.CUSTOM) draftColor else selected.argb(dark)
-    Text("Result text color", style = MaterialTheme.typography.labelLarge)
-    Text("Applies to all suggestion previews. Triggers keep their secondary color.",
+    val previewSurface = if (dark) 0xFF151515.toInt() else 0xFFF8F6F2.toInt()
+    val previewInk = SuggestionResultColor.readable(
+        if (selected == SuggestionResultColor.CUSTOM) draftColor else selected.argb(dark), previewSurface)
+    Text("문구 색상", style = MaterialTheme.typography.bodyLarge)
+    Text("추천 메뉴의 본문 색이에요. 읽기 어려운 색은 자동으로 진하게(또는 밝게) 보정돼요.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(8.dp))
     SuggestionResultColor.entries.filter { it != SuggestionResultColor.CUSTOM }.chunked(3).forEach { colors ->
@@ -445,9 +307,9 @@ private fun ResultColorPicker(
                     onClick = { onSelected(color) },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
-                    label = { Text(color.label, maxLines = 1) },
+                    label = { Text(listOf("기본", "파랑", "청록", "보라", "장미", "호박", "직접 선택")[color.ordinal], maxLines = 1) },
                     leadingIcon = {
-                        if (color == selected) Icon(Icons.Default.Check, contentDescription = "Selected", Modifier.size(16.dp))
+                        if (color == selected) Icon(Icons.Default.Check, contentDescription = "선택됨", Modifier.size(16.dp))
                         else Box(Modifier.size(12.dp).background(Color(color.argb(dark)), CircleShape))
                     }
                 )
@@ -458,41 +320,40 @@ private fun ResultColorPicker(
         selected = selected == SuggestionResultColor.CUSTOM,
         onClick = { onSelected(SuggestionResultColor.CUSTOM) },
         enabled = enabled,
-        label = { Text("Color wheel") },
+        label = { Text("직접 선택") },
         leadingIcon = {
-            if (selected == SuggestionResultColor.CUSTOM) Icon(Icons.Default.Check, "Selected", Modifier.size(16.dp))
+            if (selected == SuggestionResultColor.CUSTOM) Icon(Icons.Default.Check, "선택됨", Modifier.size(16.dp))
             else Box(Modifier.size(12.dp).background(Color(customColor), CircleShape))
         }
     )
     if (selected == SuggestionResultColor.CUSTOM) {
         ColorWheelPicker(initialColor = customColor, enabled = enabled, onColorChange = { draftColor = it })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(Modifier.size(28.dp).semantics { contentDescription = "Selected color" },
+            Surface(Modifier.size(28.dp).semantics { contentDescription = "고른 색" },
                 shape = RoundedCornerShape(8.dp), color = Color(draftColor),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {}
             Text(SuggestionResultColor.formatHex(draftColor), modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium)
             Button(onClick = { onCustomColor(draftColor) }, enabled = enabled) {
-                Text("Apply")
+                Text("적용")
             }
         }
-        if (androidx.core.graphics.ColorUtils.calculateContrast(draftColor,
-                if (dark) 0xFF232326.toInt() else 0xFFF4F4F7.toInt()) < 4.5) {
-            Text("Low contrast on this theme. A darker or lighter color will be easier to read.",
+        if (SuggestionResultColor.contrast(draftColor, if (dark) 0xFF151515.toInt() else 0xFFF8F6F2.toInt()) < 4.5) {
+            Text("배경과 대비가 낮아요. 추천 메뉴에서는 읽을 수 있게 자동 보정돼요.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Spacer(Modifier.height(8.dp))
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(if (dark) 0xFF232326 else 0xFFF4F4F7),
-        border = BorderStroke(0.5.dp, Color(if (dark) 0xFF65656B else 0xFFC9C9D0))
+        shape = MaterialTheme.shapes.medium,
+        color = Color(previewSurface),
+        border = BorderStroke(1.dp, Color(if (dark) 0xFF2A2A2A else 0xFFD8D2C8))
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Text("example.com", color = Color(previewInk), style = MaterialTheme.typography.bodyMedium)
-            Text("email1", color = Color(if (dark) 0xFFB7B7BF else 0xFF696972),
-                style = MaterialTheme.typography.labelSmall)
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text("이메일1", color = Color(if (dark) 0xFF9B968E else 0xFF6E6961),
+                style = com.rrajath.expander.ui.theme.TriggerStyle)
+            Text("hello@example.com", color = Color(previewInk), style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -505,21 +366,21 @@ fun ThemeSelectionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("App theme") },
+        title = { Text("테마") },
         text = {
             Column {
                 ThemeOption(
-                    title = "Light",
+                    title = "라이트",
                     selected = currentTheme == ThemeMode.LIGHT,
                     onClick = { onThemeSelected(ThemeMode.LIGHT) }
                 )
                 ThemeOption(
-                    title = "Dark",
+                    title = "다크",
                     selected = currentTheme == ThemeMode.DARK,
                     onClick = { onThemeSelected(ThemeMode.DARK) }
                 )
                 ThemeOption(
-                    title = "System default",
+                    title = "시스템 설정",
                     selected = currentTheme == ThemeMode.SYSTEM,
                     onClick = { onThemeSelected(ThemeMode.SYSTEM) }
                 )
@@ -527,7 +388,7 @@ fun ThemeSelectionDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("취소")
             }
         }
     )

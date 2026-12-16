@@ -5,11 +5,17 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [Snippet::class], version = 1, exportSchema = false)
+@Database(entities = [Snippet::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun snippetDao(): SnippetDao
 
     companion object {
+        internal val addAlias = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE snippets ADD COLUMN alias TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -19,7 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "expander_database"
-                ).build()
+                ).addMigrations(addAlias).build()
                 INSTANCE = instance
                 instance
             }

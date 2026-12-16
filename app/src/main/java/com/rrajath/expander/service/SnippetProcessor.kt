@@ -35,21 +35,28 @@ object SnippetProcessor {
      * e.g. {{date+3d}}, {{date-2w}}, {{month_long+1m}}, {{date+1y:dd/MM/yyyy}}
      */
     fun process(expansion: String): String {
-        var processed = expansion
-
-        dynamicPlaceholderRegex.findAll(expansion).forEach { matchResult ->
+        if ("{{" !in expansion) return expansion
+        val now = Date()
+        return dynamicPlaceholderRegex.replace(expansion) { matchResult ->
             val placeholder = matchResult.value
             val content = matchResult.groupValues[1].trim()
             val match = placeholderPattern.matchEntire(content)
 
-            val replacement = if (match == null) {
+            if (match == null) {
                 placeholder // Leave unknown/invalid placeholders as-is
             } else {
                 val (base, offsetSign, offsetUnit, format) = match.destructured
                 val baseDate = if (offsetUnit.isNotEmpty()) {
-                    applyOffset(Date(), offsetSign.toInt(), offsetUnit)
+                    val amount = offsetSign.toIntOrNull() ?: return@replace placeholder
+                    try {
+                        applyOffset(now, amount, offsetUnit)
+                    } catch (_: java.time.DateTimeException) {
+                        return@replace placeholder
+                    } catch (_: IllegalArgumentException) {
+                        return@replace placeholder
+                    }
                 } else {
-                    Date()
+                    now
                 }
 
                 when {
@@ -68,11 +75,7 @@ object SnippetProcessor {
                     else -> placeholder // format specified on a placeholder that doesn't support one
                 }
             }
-
-            processed = processed.replace(placeholder, replacement)
         }
-
-        return processed
     }
 
     private fun applyOffset(date: Date, amount: Int, unit: String): Date {

@@ -8,32 +8,31 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.SpannableString
-import android.text.Spanned
 import android.text.TextUtils
 import android.animation.ValueAnimator
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
-import android.widget.HorizontalScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.ScrollView
 import com.rrajath.expander.data.Snippet
 
-/** Content-first picker: an anchored reading list or one continuous horizontal rail. */
+/** Keeps one non-focusable picker inside the usable screen while the keyboard moves. */
 internal class SnippetSuggestionOverlay(
     private val service: AccessibilityService,
+    private val onClosed: () -> Unit = {},
     private val onSelected: (Snippet) -> Unit
 ) {
     private val windowManager = service.getSystemService(WindowManager::class.java)
     private var view: View? = null
+    private var expanded = false
+    private var toggle: (() -> Unit)? = null
     private data class ContentKey(val snippets: List<Snippet>, val layout: SuggestionMenuLayout,
-        val dark: Boolean, val ink: Int, val width: Int, val fontScale: Float, val density: Float)
+        val dark: Boolean, val ink: Int, val width: Int, val fontScale: Float, val density: Float, val showHeader: Boolean, val token: String, val panel: Boolean)
     private var contentKey: ContentKey? = null
     private var lastAnchor: Rect? = null
     private var lastSafeBounds: Rect? = null
@@ -50,9 +49,19 @@ internal class SnippetSuggestionOverlay(
         colorMode: SuggestionColorMode,
         keyboardTop: Int? = null,
         resultColor: SuggestionResultColor = SuggestionResultColor.DEFAULT,
-        customResultColor: Int = 0xFF185ABD.toInt()
+        customResultColor: Int = 0xFF185ABD.toInt(),
+        token: String
     ) {
-        if (snippets.isEmpty()) { dismiss(); return }
+        if (snippets.isEmpty() || !SnippetSuggestionMatcher.meetsMinimum(token,
+                TextExpansionService.getPartialSuggestionsMinLength(service))) {
+            dismiss()
+            return
+        }
+        if (contentKey?.token != token || contentKey?.layout != layout) expanded = layout == SuggestionMenuLayout.FULL
+        toggle = {
+            expanded = !expanded
+            show(snippets, anchor, layout, colorMode, keyboardTop, resultColor, customResultColor, token)
+        }
 
         val density = service.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -64,104 +73,168 @@ internal class SnippetSuggestionOverlay(
         val safeTop = insets.top + dp(8)
         val safeBottom = minOf(metrics.bounds.height() - insets.bottom, keyboardTop ?: Int.MAX_VALUE) - dp(8)
         if (safeRight <= safeLeft || safeBottom - safeTop < dp(48)) { dismiss(); return }
-        val listWidth = minOf(dp(256), safeRight - safeLeft)
+        val listWidth = minOf(dp(344), safeRight - safeLeft)
         // Keep the rail stable while typing; only narrow screens reduce its width.
         val railWidth = minOf(safeRight - safeLeft, dp(320))
-        val widthLimit = if (layout == SuggestionMenuLayout.LIST) listWidth else railWidth
+        val room = maxOf(safeBottom - anchor.bottom, anchor.top - safeTop) - dp(6)
+        val modern = layout == SuggestionMenuLayout.CARD_GRID || layout == SuggestionMenuLayout.NUMBER_STRIP
+        // Full-screen editors can report the entire app as their field bounds.
+        val screenRoom = safeBottom - safeTop
+        val panelRoom = if (room >= dp(150)) room else minOf(screenRoom, maxOf(dp(150), screenRoom / 2))
+        val panel = modern && panelRoom >= dp(150)
+        val widthLimit = if (panel) minOf(dp(374), safeRight - safeLeft) else if (expanded) listWidth else railWidth
         val dark = colorMode == SuggestionColorMode.DARK ||
             (colorMode == SuggestionColorMode.AUTO && service.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
-        val ink = if (resultColor == SuggestionResultColor.CUSTOM) customResultColor else resultColor.argb(dark)
+        val palette = PickerPalette(dark)
+        // A custom color chosen on one theme must stay legible on the other.
+        val ink = SuggestionResultColor.readable(
+            if (resultColor == SuggestionResultColor.CUSTOM) customResultColor else resultColor.argb(dark),
+            palette.surfaceTop)
+        val below = (safeBottom - anchor.bottom - dp(6)).coerceAtLeast(0)
+        val above = (anchor.top - dp(6) - safeTop).coerceAtLeast(0)
+        val showHeader = expanded && maxOf(above, below) >= dp(120)
         val key = ContentKey(snippets, layout, dark, ink, widthLimit,
-            service.resources.configuration.fontScale, density)
+            service.resources.configuration.fontScale, density, showHeader, token, panel)
         val safeBounds = Rect(safeLeft, safeTop, safeRight, safeBottom)
         // Watchdog calls must not measure, rebuild, or redraw an unchanged popup.
         if (view != null && key == contentKey && lastAnchor == anchor && lastSafeBounds == safeBounds) return
-        val palette = paletteFor(if (dark) SuggestionColorMode.DARK else SuggestionColorMode.LIGHT)
-        val surface = palette.surface
-        val border = palette.border
         val primary = ink
-        val secondary = palette.secondary
+        val secondary = palette.muted
 
         val container = if (key == contentKey && view != null) view as LinearLayout else LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, 0)
-            elevation = dp(8).toFloat()
-            outlineAmbientShadowColor = Color.rgb(31, 46, 66)
-            outlineSpotShadowColor = Color.rgb(31, 46, 66)
-            background = FluidSuggestionSurface(surface, palette.base, border,
-                dp(if (layout == SuggestionMenuLayout.LIST) 18 else 22).toFloat(), density * 0.5f)
+            elevation = dp(10).toFloat()
+            outlineAmbientShadowColor = Color.BLACK
+            outlineSpotShadowColor = Color.BLACK
+            background = FluidSuggestionSurface(palette.surfaceTop, palette.surfaceBottom, palette.edge,
+                dp(if (panel) 22 else if (showHeader) 18 else 26).toFloat(), maxOf(1f, density * 0.75f))
             clipToOutline = true
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
             defaultFocusHighlightEnabled = false
         }
 
+        val heightLimit = minOf(if (panel) minOf(dp(299), panelRoom) else dp(420), safeBottom - safeTop)
         if (key != contentKey || view == null) {
-        if (layout == SuggestionMenuLayout.LIST) {
-            val rows = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
-            snippets.forEachIndexed { index, snippet ->
-                rows.addView(
-                    listItem(snippet, primary, secondary, ::dp),
-                    LinearLayout.LayoutParams(widthLimit, LinearLayout.LayoutParams.WRAP_CONTENT)
-                )
-                if (index < snippets.lastIndex) {
-                    rows.addView(View(service).apply {
-                        setBackgroundColor((border and 0x00FFFFFF) or 0x38000000)
-                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxOf(1, (density * 0.5f).toInt())).apply {
-                        marginStart = dp(12)
-                        marginEnd = dp(12)
+            if (panel) {
+                val panels = SuggestionPanels(service, snippets, token, dark, ink, widthLimit, ::close, onSelected)
+                val content = if (layout == SuggestionMenuLayout.CARD_GRID) panels.grid() else panels.strip()
+                container.addView(content, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                val vertical = showHeader
+                val group = SnippetSuggestionMatcher.numberedGroup(snippets)
+                val accent = palette.bloom
+                if (showHeader) {
+                    val korean = service.resources.configuration.locales[0].language == "ko"
+                    val title = group ?: token
+                    val count = if (korean) "${snippets.size}개" else snippets.size.toString()
+                    val header = LinearLayout(service).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(16), dp(10), dp(16), dp(10))
+                        minimumHeight = dp(48)
+                        contentDescription = "$title, $count, " + if (korean) "접기" else "Collapse"
+                        background = pressBackground(::dp)
+                        setOnClickListener { toggle?.invoke() }
+                        addView(label("✿  ", accent, 14f, Typeface.DEFAULT_BOLD))
+                        addView(label(title, palette.text, 15f, Typeface.DEFAULT_BOLD),
+                            LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(label("$count  ⌄", secondary, 13f, Typeface.DEFAULT_BOLD))
+                        addView(label("✕", secondary, 17f, Typeface.DEFAULT).apply {
+                            gravity = Gravity.CENTER
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            contentDescription = if (korean) "추천 닫기" else "Close suggestions"
+                            background = pressBackground(::dp)
+                            setOnClickListener { close() }
+                        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(6) })
+                    }
+                    container.addView(header, LinearLayout.LayoutParams(-1, -2))
+                }
+                val results = RecyclerView(service).apply {
+                    layoutManager = LinearLayoutManager(service,
+                        if (vertical) RecyclerView.VERTICAL else RecyclerView.HORIZONTAL, false)
+                    itemAnimator = null
+                    if (!vertical) {
+                        androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(this)
+                    }
+                    if (vertical) addItemDecoration(object : RecyclerView.ItemDecoration() {
+                        private val line = android.graphics.Paint().apply {
+                            color = (secondary and 0x00FFFFFF) or 0x30000000
+                            strokeWidth = maxOf(1f, density * 0.5f)
+                        }
+                        override fun onDrawOver(canvas: android.graphics.Canvas, parent: RecyclerView, state: RecyclerView.State) {
+                            for (i in 0 until parent.childCount) {
+                                val y = parent.getChildAt(i).top.toFloat() + line.strokeWidth / 2
+                                canvas.drawLine(dp(14).toFloat(), y, (parent.width - dp(14)).toFloat(), y, line)
+                            }
+                        }
                     })
-                }
-            }
-            container.addView(ScrollView(service).apply {
-                addView(rows)
-                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            }, LinearLayout.LayoutParams(-1, -1))
-        } else {
-            val cards = LinearLayout(service).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), 0, dp(6), 0)
-            }
-            snippets.forEachIndexed { index, snippet ->
-                cards.addView(
-                    railItem(snippet, primary, secondary, ::dp),
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                )
-                if (index < snippets.lastIndex) {
-                    cards.addView(TextView(service).apply {
-                        text = "|"
-                        setTextColor(secondary)
-                        typeface = readingFont
-                        textSize = 14f
-                        gravity = Gravity.CENTER
-                    }, LinearLayout.LayoutParams(dp(14), dp(46)))
-                }
-            }
-            container.addView(HorizontalScrollView(service).apply {
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                addView(cards)
-                isHorizontalFadingEdgeEnabled = true
-                setFadingEdgeLength(dp(16))
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-        }
+                    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                    adapter = object : RecyclerView.Adapter<ResultHolder>() {
+                        override fun getItemCount() = snippets.size
 
-        if (key != contentKey || view == null) {
+                        override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int) =
+                            ResultHolder(vertical, primary, palette, group, token, ::dp)
+
+                        override fun onBindViewHolder(holder: ResultHolder, position: Int) {
+                            holder.bind(snippets[position], position, snippets.size)
+                        }
+                    }
+                }
+                if (vertical) {
+                    container.addView(results, LinearLayout.LayoutParams(-1, -2))
+                } else {
+                    // The thumb control stays pinned while the choices slide behind it.
+                    val dock = LinearLayout(service).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(4), dp(4), dp(4), dp(4))
+                        addView(results, LinearLayout.LayoutParams(0, -2, 1f))
+                    }
+                    if (maxOf(above, below) >= dp(120)) {
+                        val button = TextView(service).apply {
+                            text = "1/${snippets.size}  ⌃"
+                            val indicator = this
+                            results.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                                    val manager = recyclerView.layoutManager as LinearLayoutManager
+                                    val index = manager.findFirstCompletelyVisibleItemPosition()
+                                    if (index >= 0) indicator.text = "${index + 1}/${snippets.size}  ⌃"
+                                }
+                            })
+                            textSize = 14f
+                            typeface = Typeface.DEFAULT_BOLD
+                            gravity = Gravity.CENTER
+                            minWidth = dp(56)
+                            minHeight = dp(48)
+                            setPadding(dp(12), 0, dp(12), 0)
+                            setTextColor(palette.onSolid)
+                            background = RippleDrawable(ColorStateList.valueOf(0x38FFFFFF),
+                                shape(palette.solid, Color.TRANSPARENT, dp(24), 0), null)
+                            contentDescription = if (service.resources.configuration.locales[0].language == "ko")
+                                "전체 ${snippets.size}개 펼치기" else "Show all ${snippets.size}"
+                            setOnClickListener { toggle?.invoke() }
+                        }
+                        dock.addView(button)
+                    }
+                    container.addView(dock, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+        }
+        // Bound measurement so even thousands of results only inflate a viewport.
+        if (key != contentKey || view == null || lastSafeBounds != safeBounds || (panel && lastAnchor != anchor)) {
             container.measure(View.MeasureSpec.makeMeasureSpec(widthLimit, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST))
             measuredContentHeight = container.measuredHeight.coerceAtLeast(dp(48))
         }
         val width = widthLimit
         val desiredHeight = measuredContentHeight
-        val below = (safeBottom - anchor.bottom - dp(6)).coerceAtLeast(0)
-        val above = (anchor.top - dp(6) - safeTop).coerceAtLeast(0)
         val placeBelow = below >= desiredHeight || below >= above
-        val available = if (placeBelow) below else above
-        val height = minOf(desiredHeight, dp(244), maxOf(dp(48), available), safeBottom - safeTop)
-        val x = anchor.left.coerceIn(safeLeft, safeRight - width)
-        val y = (if (placeBelow) anchor.bottom + dp(6) else anchor.top - height - dp(6))
+        val available = if (panel) panelRoom else if (placeBelow) below else above
+        val height = minOf(desiredHeight, heightLimit, maxOf(dp(48), available), safeBottom - safeTop)
+        val x = (safeLeft + safeRight - width) / 2
+        val y = (if (panel && room < dp(150)) safeBottom - height
+            else if (placeBelow && panel && keyboardTop != null) safeBottom - height
+            else if (placeBelow) anchor.bottom + dp(6) else anchor.top - height - dp(6))
             .coerceIn(safeTop, safeBottom - height)
 
         val params = WindowManager.LayoutParams(
@@ -183,7 +256,7 @@ internal class SnippetSuggestionOverlay(
                 windowManager.addView(container, params)
                 view = container
                 if (ValueAnimator.areAnimatorsEnabled()) {
-                    container.alpha = 0f
+                    container.alpha = 0.94f
                     container.scaleX = 0.98f
                     container.scaleY = 0.96f
                     container.translationY = dp(if (placeBelow) -3 else 3).toFloat()
@@ -216,58 +289,60 @@ internal class SnippetSuggestionOverlay(
         }
     }
 
-    private fun listItem(snippet: Snippet, primary: Int, secondary: Int, dp: (Int) -> Int) = object : LinearLayout(service) {
-        override fun setPressed(pressed: Boolean) {
-            super.setPressed(pressed)
-            respondToPress(pressed)
+    private inner class ResultHolder(
+        private val vertical: Boolean, primary: Int, private val palette: PickerPalette,
+        private val group: String?, private val token: String, dp: (Int) -> Int
+    ) : RecyclerView.ViewHolder(LinearLayout(service)) {
+        private val body = label("", primary, 15f, Typeface.create("sans-serif-medium", Typeface.NORMAL)).apply {
+            maxLines = if (vertical) 3 else 1
+            setLineSpacing(dp(2).toFloat(), 1f)
         }
-    }.apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(48)
-        setPadding(dp(14), dp(6), dp(14), dp(6))
-        background = pressBackground(dp)
-        contentDescription = "${snippet.expansion}, ${snippet.trigger}"
-        setOnClickListener { onSelected(snippet) }
-        addView(label(preview(snippet.expansion), primary, 14f, readingFont),
-            LinearLayout.LayoutParams(-1, -2))
-        addView(label(snippet.trigger, secondary, 10f, readingFont).apply {
-            setPadding(0, dp(3), 0, 0)
-        }, LinearLayout.LayoutParams(-1, -2))
-    }
+        private val detail = label("", palette.muted, 12f, readingFont)
+        private val radius = dp(12)
+        private val badge = label("", palette.onTone, 12f, Typeface.DEFAULT_BOLD).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(26)
+            minHeight = dp(24)
+            setPadding(dp(6), 0, dp(6), 0)
+        }
 
-    private fun railItem(snippet: Snippet, primary: Int, secondary: Int, dp: (Int) -> Int) = object : TextView(service) {
-        override fun setPressed(pressed: Boolean) {
-            super.setPressed(pressed)
-            respondToPress(pressed)
+        init {
+            val column = LinearLayout(service).apply {
+                orientation = LinearLayout.VERTICAL
+                detail.setPadding(0, 0, 0, dp(3))
+                addView(detail)
+                addView(body)
+            }
+            (itemView as LinearLayout).apply {
+                layoutParams = RecyclerView.LayoutParams(-1, -2)
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                if (vertical) setPadding(dp(14), dp(9), dp(14), dp(9))
+                else setPadding(dp(9), dp(4), dp(10), dp(4))
+                background = pressBackground(dp)
+                if (vertical || group != null) addView(badge, LinearLayout.LayoutParams(-2, -2).apply {
+                    marginEnd = dp(if (vertical) 11 else 7)
+                })
+                if (!vertical) body.ellipsize = TextUtils.TruncateAt.MIDDLE
+                addView(column, LinearLayout.LayoutParams(0, -2, 1f))
+            }
         }
-    }.apply {
-        val expansion = preview(snippet.expansion)
-        val trigger = "  ${snippet.trigger}"
-        text = SpannableString(expansion + trigger).apply {
-            setSpan(ForegroundColorSpan(primary), 0, expansion.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(secondary), expansion.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(RelativeSizeSpan(0.78f), expansion.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        typeface = readingFont
-        textSize = 14f
-        setSingleLine(true)
-        ellipsize = TextUtils.TruncateAt.END
-        maxWidth = dp(320)
-        minHeight = dp(48)
-        background = pressBackground(dp)
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        contentDescription = "${snippet.expansion}, ${snippet.trigger}"
-        setOnClickListener { onSelected(snippet) }
-    }
 
-    private fun View.respondToPress(pressed: Boolean) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return
-        animate().cancel()
-        animate().scaleX(if (pressed) 0.975f else 1f).scaleY(if (pressed) 0.975f else 1f)
-            .alpha(if (pressed) 0.88f else 1f).setDuration(if (pressed) 70 else 120)
-            .setInterpolator(fluidEase).start()
+        fun bind(snippet: Snippet, position: Int, total: Int) {
+            body.text = PickerPalette.preview(snippet.expansion, 138)
+            detail.text = if (!vertical && group != null)
+                listOfNotNull(group, snippet.alias).joinToString(" · ")
+            else if (group != null) snippet.alias else
+                android.text.SpannableStringBuilder(palette.trigger(snippet.trigger, token)).apply {
+                    snippet.alias?.takeIf { it.isNotBlank() }?.let { append("  ·  ").append(it) }
+                }
+            detail.visibility = if (detail.text.isNullOrBlank()) View.GONE else View.VISIBLE
+            badge.text = if (group != null) snippet.trigger.drop(group.length) else (position + 1).toString()
+            badge.background = shape(palette.tone(badge.text.toString(), position), Color.TRANSPARENT, radius, 0)
+            itemView.contentDescription = listOfNotNull(snippet.trigger, snippet.alias, body.text,
+                "${position + 1}/$total").joinToString(", ")
+            itemView.setOnClickListener { onSelected(snippet) }
+        }
     }
 
     private fun label(text: String, color: Int, size: Float, typeface: Typeface) = TextView(service).apply {
@@ -288,43 +363,21 @@ internal class SnippetSuggestionOverlay(
         shape(Color.WHITE, Color.TRANSPARENT, dp(14), 0)
     )
 
-    private data class Palette(val surface: Int, val base: Int, val border: Int, val primary: Int, val secondary: Int)
-
-    private fun paletteFor(mode: SuggestionColorMode): Palette {
-        val isDark = when (mode) {
-            SuggestionColorMode.DARK -> true
-            SuggestionColorMode.LIGHT -> false
-            SuggestionColorMode.AUTO -> {
-                service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-                    Configuration.UI_MODE_NIGHT_YES
-            }
-        }
-        return if (isDark) {
-            Palette(
-                surface = Color.rgb(47, 47, 50),
-                base = Color.rgb(35, 35, 38),
-                border = Color.rgb(101, 101, 107),
-                primary = Color.rgb(248, 248, 249),
-                secondary = Color.rgb(183, 183, 191)
-            )
-        } else {
-            Palette(
-                surface = Color.rgb(255, 255, 255),
-                base = Color.rgb(244, 244, 247),
-                border = Color.rgb(201, 201, 208),
-                primary = Color.rgb(24, 32, 46),
-                secondary = Color.rgb(105, 105, 114)
-            )
-        }
-    }
-
     private fun shape(color: Int, stroke: Int, radius: Int, strokeWidth: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = radius.toFloat()
         if (strokeWidth > 0) setStroke(strokeWidth, stroke)
     }
 
+    /** The user closed the popup on purpose; the service keeps it closed for this word. */
+    private fun close() {
+        dismiss()
+        onClosed()
+    }
+
     fun dismiss() {
+        expanded = false
+        toggle = null
         contentKey = null
         lastParams = null
         lastAnchor = null
@@ -338,19 +391,5 @@ internal class SnippetSuggestionOverlay(
         } catch (_: Exception) {
             // Already gone.
         }
-    }
-
-    private fun preview(value: String): String {
-        // Bound allocations even for very large snippets; never copy the entire expansion.
-        val preview = StringBuilder(140)
-        var pendingSpace = false
-        for (char in value) {
-            if (char.isWhitespace()) { pendingSpace = preview.isNotEmpty(); continue }
-            if (preview.length >= 138) { preview.append('…'); break }
-            if (pendingSpace) preview.append(' ')
-            pendingSpace = false
-            preview.append(char)
-        }
-        return preview.toString()
     }
 }
